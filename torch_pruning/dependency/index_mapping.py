@@ -168,6 +168,18 @@ def update_slice_index_mapping(graph, slice_node: Node):
             return
         elif ndim==3 and dim != 2 and dim<constants.MAX_VALID_DIM:
             return
+        # A positive dim 1 is the channel dim for NCHW activations, but a spatial dim for
+        # channel-last (NHWC) tensors such as Swin's [B, H, W, C] patch merging, whose
+        # input_feature[:, 0::2, 0::2, :] slices height/width and must not remap channels (#490).
+        # The rank check above admits dim 1 on faith; disambiguate it by the channel count of the
+        # tensor being sliced. The slice has no channels of its own, so this resolves to its
+        # producer (e.g. the chunk of a split). A spatial slice of a channel-last tensor slices a
+        # dim of another size and remaps nothing; a real channel slice, e.g. x[:, k:] in ReXNet or
+        # DPN, slices exactly these channels and keeps its mapping.
+        if ndim == 4 and dim == 1:
+            in_channels = shape_infer.infer_out_channels_recursively(graph, slice_node, recursive_depth=[0])
+            if in_channels is not None and int(grad_fn._saved_self_sym_sizes[dim]) != in_channels:
+                return
 
     start, step, end, dim = slice_node.module.start, slice_node.module.step, slice_node.module.end, slice_node.module.dim
     for node in slice_node.inputs:
