@@ -6,6 +6,14 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch_pruning as tp
+from torch_pruning import _helpers
+import pytest
+
+# GLU coupling needs the output shapes of autograd nodes (grad_fn._input_metadata), which PyTorch
+# exposes from 2.5 on. Older releases build the graph without them and keep the previous behaviour.
+pytestmark = pytest.mark.skipif(
+    _helpers.grad_fn_output_shape((torch.ones(1, requires_grad=True) * 2).grad_fn) is None,
+    reason="needs grad_fn._input_metadata (PyTorch >= 2.5)")
 
 
 def test_glu_group():

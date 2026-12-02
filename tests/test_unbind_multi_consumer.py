@@ -6,6 +6,14 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch_pruning as tp
+from torch_pruning import _helpers
+import pytest
+
+# The marked tests need the output shapes of autograd nodes (grad_fn._input_metadata), which PyTorch
+# exposes from 2.5 on. Older releases build the graph without them and keep the previous behaviour.
+needs_output_shapes = pytest.mark.skipif(
+    _helpers.grad_fn_output_shape((torch.ones(1, requires_grad=True) * 2).grad_fn) is None,
+    reason="needs grad_fn._input_metadata (PyTorch >= 2.5)")
 
 
 class RMSNorm(nn.Module):
@@ -69,6 +77,7 @@ def test_unbind_chunks():
     assert sorted(qkv_idxs[0]) == [0, 96, 192], group
 
 
+@needs_output_shapes
 def test_unbind_pruning():
     model = Net()
     x = torch.randn(2, 5, 16)
@@ -81,6 +90,7 @@ def test_unbind_pruning():
     model(x)
 
 
+@needs_output_shapes
 def test_unbind_head_pruning():
     # removing whole heads keeps the (head_dim,) weights of the qk-norm
     model = Net()
