@@ -15,7 +15,7 @@ import torch.nn.functional as F
 import math
 
 
-__all__ = ['resnet']
+__all__ = ['resnet8', 'resnet14', 'resnet20', 'resnet32', 'resnet44', 'resnet56', 'resnet110', 'resnet8x4', 'resnet32x4']
 
 
 def conv3x3(in_planes, out_planes, stride=1):

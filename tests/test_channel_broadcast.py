@@ -6,6 +6,14 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch_pruning as tp
+from torch_pruning import _helpers
+import pytest
+
+# The marked tests need the output shapes of autograd nodes (grad_fn._input_metadata), which PyTorch
+# exposes from 2.5 on. Older releases build the graph without them and keep the previous behaviour.
+needs_output_shapes = pytest.mark.skipif(
+    _helpers.grad_fn_output_shape((torch.ones(1, requires_grad=True) * 2).grad_fn) is None,
+    reason="needs grad_fn._input_metadata (PyTorch >= 2.5)")
 
 
 class SpatialMask(nn.Module):
@@ -20,6 +28,7 @@ class SpatialMask(nn.Module):
         return self.out(torch.sigmoid(self.mask(x)) * self.feat(x))
 
 
+@needs_output_shapes
 def test_broadcast_mask_is_not_coupled():
     # https://github.com/VainF/Torch-Pruning/issues/510
     model = SpatialMask()
@@ -58,6 +67,7 @@ class TokenGate(nn.Module):
         return self.out(self.feat(x) * torch.sigmoid(self.gate(x)))
 
 
+@needs_output_shapes
 def test_broadcast_gate_3d():
     for model, x in [(Gate1d(), torch.randn(2, 4, 20)), (TokenGate(), torch.randn(2, 5, 16))]:
         pruner = tp.pruner.MetaPruner(model, x, importance=tp.importance.GroupMagnitudeImportance(), pruning_ratio=0.5,
