@@ -88,7 +88,9 @@ def infer_out_channels_recursively(graph, node: Node, recursive_depth: list):
                 if in_node.type == ops.OPTYPE.SPLIT and in_node.module.split_sizes is not None:
                     for i, split_out_node in enumerate(in_node.outputs):
                         if split_out_node == node:
-                            ch = in_node.module.split_sizes[i]
+                            # outputs[i] reads chunk output_nr(i): a chunk may feed several ops,
+                            # e.g. FocalNet's gates[:, l:l + 1], so i is not the chunk index
+                            ch = in_node.module.split_sizes[in_node.output_nr(i)]
                 elif in_node.type == ops.OPTYPE.UNBIND and _helpers.grad_fn_num_outputs(in_node.grad_fn):
                     # each output of torch.unbind, e.g. q, k and v of a stacked qkv, gets an equal share of the channels
                     recursive_depth[0]+=1
