@@ -6,6 +6,14 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch_pruning as tp
+from torch_pruning import _helpers
+import pytest
+
+# The marked tests need the output shapes of autograd nodes (grad_fn._input_metadata), which PyTorch
+# exposes from 2.5 on. Older releases build the graph without them and keep the previous behaviour.
+needs_output_shapes = pytest.mark.skipif(
+    _helpers.grad_fn_output_shape((torch.ones(1, requires_grad=True) * 2).grad_fn) is None,
+    reason="needs grad_fn._input_metadata (PyTorch >= 2.5)")
 
 
 def test_normalize_saved_dim():
@@ -42,6 +50,7 @@ class RoPEScore(nn.Module):
         return (q @ q.transpose(-1, -2)).softmax(-1).sum()
 
 
+@needs_output_shapes
 def test_rope_concat_on_head_dim():
     # https://github.com/VainF/Torch-Pruning/issues/532
     # torch.cat(..., dim=-1) on a (B, H, N, D) tensor must not shift channel indices. It did when -1 was read
