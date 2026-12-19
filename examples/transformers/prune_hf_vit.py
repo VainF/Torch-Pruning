@@ -163,6 +163,6 @@ if args.test_accuracy:
 
 if args.save_as is not None:
     print("Saving the pruned model to %s..."%args.save_as)
-    os.makedirs(os.path.dirname(args.save_as), exist_ok=True)
+    os.makedirs(os.path.dirname(args.save_as) or ".", exist_ok=True)
     model.zero_grad()
     torch.save(model, args.save_as)
