@@ -142,7 +142,10 @@ class BasePruningFunc(ABC):
         return 1
 
     def _prune_parameter_and_grad(self, weight, keep_idxs, pruning_dim):
-        pruned_weight = torch.nn.Parameter(torch.index_select(weight, pruning_dim, torch.LongTensor(keep_idxs).to(weight.device).contiguous()))
+        pruned_weight = torch.nn.Parameter(
+            torch.index_select(weight, pruning_dim, torch.LongTensor(keep_idxs).to(weight.device).contiguous()),
+            requires_grad=weight.requires_grad,
+        )
         if weight.grad is not None:
             pruned_weight.grad = torch.index_select(weight.grad, pruning_dim, torch.LongTensor(keep_idxs).to(weight.device))
         return pruned_weight.to(weight.device)
