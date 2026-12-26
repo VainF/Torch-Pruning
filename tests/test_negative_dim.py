@@ -17,11 +17,14 @@ needs_output_shapes = pytest.mark.skipif(
 
 
 def test_normalize_saved_dim():
-    # Recent PyTorch releases expose negative dims saved by autograd as unsigned 64-bit integers
+    # Autograd can expose negative dims as signed or unsigned 32/64-bit values.
     x = torch.randn(2, 3, 4, 6, requires_grad=True)
     saved = torch.cat((x[..., :2], x[..., 2:]), dim=-1).grad_fn._saved_dim
     assert tp._helpers.normalize_saved_dim(saved, 4) == 3
     assert tp._helpers.normalize_saved_dim(2**64 - 1, 4) == 3
+    assert tp._helpers.normalize_saved_dim(2**32 - 1, 4) == 3
+    assert tp._helpers.normalize_saved_dim(2**32 - 2) == -2
+    assert tp._helpers.normalize_saved_dim(2**32 - 2, 4) == 2
     assert tp._helpers.normalize_saved_dim(-1, 4) == 3
     assert tp._helpers.normalize_saved_dim(-1) == -1
     assert tp._helpers.normalize_saved_dim(1, 4) == 1

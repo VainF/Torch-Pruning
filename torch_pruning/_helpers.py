@@ -10,15 +10,16 @@ UnwrappedParameters = namedtuple('UnwrappedParameters', ['parameters', 'pruning_
 def normalize_saved_dim(dim, ndim=None):
     """Turn a dim saved by autograd (e.g. ``grad_fn._saved_dim``) into a signed, and if ``ndim`` is known non-negative, dim.
 
-    Recent PyTorch releases expose a negative dim, e.g. the one of ``torch.cat(xs, dim=-1)`` or
-    ``torch.split(x, n, dim=-1)``, as an unsigned 64-bit integer (``-1 -> 2**64 - 1``), while older
-    releases expose ``-1``. Both are mapped to ``ndim - 1`` here.
+    Depending on the PyTorch build, the dim of ``torch.cat(xs, dim=-1)`` can be saved as
+    ``-1``, ``2**32 - 1`` (e.g. on Windows), or ``2**64 - 1``. All map to ``ndim - 1`` here.
     """
     if dim is None:
         return None
     dim = int(dim)
     if dim >= 2**63:
         dim -= 2**64
+    elif 2**31 <= dim < 2**32:
+        dim -= 2**32
     if ndim is not None and -ndim <= dim < 0:
         dim += ndim
     return dim
