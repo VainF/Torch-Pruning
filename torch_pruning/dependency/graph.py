@@ -159,6 +159,12 @@ class DependencyGraph(object):
             group (Group): a depenedency group
         """
         for dep, idxs in group:
+            layer = dep.target.module
+            if dep.target.type == ops.OPTYPE.CONV and layer.groups > 1:
+                channels = layer.out_channels if self.is_out_channel_pruning_fn(dep.handler) else layer.in_channels
+                if not function.ConvPruner._balanced(channels, layer.groups, set(idxs)):
+                    return False
+
             if self.is_out_channel_pruning_fn(dep.handler):
                 prunable_chs = self.get_out_channels(
                     dep.target.module)
@@ -204,8 +210,10 @@ class DependencyGraph(object):
             raise ValueError(
                 "Module {} is not in the dependency graph.".format(module)
             )
-        if isinstance(module, ops.TORCH_CONV) and module.groups == module.out_channels and module.out_channels>1:
+        if self.module2node[module].type == ops.OPTYPE.DEPTHWISE_CONV:
             pruning_fn = function.prune_depthwise_conv_out_channels
+        if isinstance(idxs, torch.Tensor):
+            idxs = idxs.tolist()
         if isinstance(idxs, Number):
             idxs = [idxs]
         

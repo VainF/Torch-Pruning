@@ -1,5 +1,6 @@
 """Pruning function implementations for different layer types."""
 
+import operator
 import torch
 import torch.nn as nn
 from abc import ABC, abstractmethod
@@ -150,32 +151,62 @@ class BasePruningFunc(ABC):
 class ConvPruner(BasePruningFunc):
     TARGET_MODULE = ops.TORCH_CONV
 
-    def prune_out_channels(self, layer: nn.Module, idxs: Sequence[int]) -> nn.Module:
-        keep_idxs = list(set(range(layer.out_channels)) - set(idxs))
-        keep_idxs.sort()
-        layer.out_channels = layer.out_channels-len(idxs)
-        if not layer.transposed:
-            layer.weight = self._prune_parameter_and_grad(layer.weight, keep_idxs, 0)
+    @staticmethod
+    def _balanced(channels, groups, idxs):
+        width = channels // groups
+        counts = [0] * groups
+        for idx in idxs:
+            if not 0 <= idx < channels:
+                return False
+            counts[idx // width] += 1
+        return min(counts) == max(counts) < width
+
+    def _prune_channels(self, layer, idxs, output):
+        channels = layer.out_channels if output else layer.in_channels
+        idxs = set(map(operator.index, idxs))
+        keep = sorted(set(range(channels)) - idxs)
+        # Conv weights store [out, in/groups, ...], ConvTranspose [in, out/groups, ...].
+        dim = 1 if output == layer.transposed else 0
+        if layer.groups == 1:
+            layer.weight = self._prune_parameter_and_grad(layer.weight, keep, dim)
+            if output and layer.bias is not None:
+                layer.bias = self._prune_parameter_and_grad(layer.bias, keep, 0)
         else:
-            layer.weight = self._prune_parameter_and_grad(layer.weight, keep_idxs, 1)
-        
-        if layer.bias is not None:
-            layer.bias = self._prune_parameter_and_grad(layer.bias, keep_idxs, 0)
+            if not self._balanced(channels, layer.groups, idxs):
+                raise ValueError("Each group must retain the same positive number of channels")
+
+            def prune_rows(param):
+                return self._prune_parameter_and_grad(param, keep, 0).requires_grad_(param.requires_grad)
+
+            if dim == 0:
+                layer.weight = prune_rows(layer.weight)
+            else:
+                # Each group can retain different local columns, even for the same count.
+                weight = layer.weight
+                index = torch.tensor(keep, device=weight.device) % weight.size(1)
+                index = index.view(layer.groups, 1, -1, *([1] * (weight.ndim - 2)))
+                index = index.expand(-1, weight.size(0) // layer.groups, -1, *weight.shape[2:])
+
+                def select(t):
+                    return t.unflatten(0, (layer.groups, -1)).gather(2, index).flatten(0, 1)
+
+                layer.weight = nn.Parameter(select(weight), requires_grad=weight.requires_grad)
+                if weight.grad is not None:
+                    layer.weight.grad = select(weight.grad)
+            if output and layer.bias is not None:
+                layer.bias = prune_rows(layer.bias)
+
+        if output:
+            layer.out_channels = len(keep)
+        else:
+            layer.in_channels = len(keep)
         return layer
 
+    def prune_out_channels(self, layer: nn.Module, idxs: Sequence[int]) -> nn.Module:
+        return self._prune_channels(layer, idxs, output=True)
+
     def prune_in_channels(self, layer: nn.Module, idxs: Sequence[int]) -> nn.Module:
-        keep_idxs = list(set(range(layer.in_channels)) - set(idxs))
-        keep_idxs.sort()
-        layer.in_channels = layer.in_channels - len(idxs)
-        if layer.groups>1:
-            keep_idxs = keep_idxs[:len(keep_idxs)//layer.groups]
-        
-        if not layer.transposed:
-            layer.weight = self._prune_parameter_and_grad(layer.weight, keep_idxs, 1)
-        else:
-            layer.weight = self._prune_parameter_and_grad(layer.weight, keep_idxs, 0)
-        # no bias pruning because it does not change the output channels
-        return layer
+        return self._prune_channels(layer, idxs, output=False)
 
     def get_out_channels(self, layer):
         return layer.out_channels

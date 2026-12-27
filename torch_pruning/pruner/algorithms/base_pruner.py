@@ -227,7 +227,7 @@ class BasePruner:
             layer_pruner = self.DG.get_pruner_of_module(m)
             in_ch_group = layer_pruner.get_in_channel_groups(m)
             out_ch_group = layer_pruner.get_out_channel_groups(m)
-            if isinstance(m, ops.TORCH_CONV) and m.groups == m.out_channels:
+            if isinstance(layer_pruner, function.DepthwiseConvPruner):
                 continue
             if in_ch_group > 1:
                 self.in_channel_groups[m] = in_ch_group
@@ -387,16 +387,26 @@ class BasePruner:
 
     def _get_channel_groups(self, group) -> int:
         ch_groups = []
+        conv_groups = 1
         # has_unbind = False
         # unbind_node = None
 
-        for dep, _ in group:
+        for dep, idxs in group:
             module = dep.target.module
             pruning_fn = dep.handler
             channel_groups = self.out_channel_groups if self.DG.is_out_channel_pruning_fn(
                 pruning_fn) else self.in_channel_groups
 
             if module in channel_groups:
+                if dep.target.type == ops.OPTYPE.CONV and module.groups > 1:
+                    # A branch feeding a concat may cover only part of a grouped convolution.
+                    # check_pruning_group validates the mapped indices before pruning.
+                    if len(group[0].idxs) % module.groups:
+                        continue
+                    channels = module.out_channels if self.DG.is_out_channel_pruning_fn(pruning_fn) else module.in_channels
+                    if len(idxs) == channels and idxs == group[0].idxs:
+                        # Aligned grouped convolutions need a common subdivision.
+                        conv_groups = conv_groups // math.gcd(conv_groups, module.groups) * module.groups
                 ch_groups.append(channel_groups[module])
 
             # A GLU fed by the root layer uses root channels j and j + C/2 for its output channel j,
@@ -415,9 +425,7 @@ class BasePruner:
 
         # if has_unbind and ch_groups>1:
         #    ch_groups = ch_groups // len(unbind_node.outputs)
-        if len(ch_groups) == 0:
-            return 1
-        return max(ch_groups)  # no channel grouping
+        return max(ch_groups + [conv_groups])
 
     def _downstream_node_as_root_if_attention(self, group):
         # Use a downstream node as the root if torch.unbind exists. TODO: find a general way to handle torch.unbind in timm

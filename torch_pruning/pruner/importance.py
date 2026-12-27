@@ -34,6 +34,21 @@ __all__ = [
     "RandomImportance",
 ]
 
+def _channel_filters(layer, tensor, idxs, output):
+    # Only dimension 1 is group-local. It indexes inputs for Conv and outputs for ConvTranspose.
+    if output != getattr(layer, "transposed", False):
+        filters = tensor
+    elif getattr(layer, "groups", 1) == 1:
+        filters = tensor.transpose(0, 1)
+    else:
+        filters = tensor.unflatten(0, (layer.groups, -1)).transpose(1, 2)
+        ids = torch.as_tensor(idxs, dtype=torch.long, device=tensor.device)
+        return filters[ids // tensor.size(1), ids % tensor.size(1)].flatten(1)
+    if len(idxs) == filters.size(0) and idxs == list(range(len(idxs))):
+        return filters.flatten(1)
+    return filters[idxs].flatten(1)
+
+
 class Importance(abc.ABC):
     """ Estimate the importance of a tp.Dependency.Group, and return an 1-D per-channel importance score.
 
@@ -214,10 +229,7 @@ class GroupMagnitudeImportance(Importance):
                 function.prune_conv_out_channels,
                 function.prune_linear_out_channels,
             ]:
-                if hasattr(layer, "transposed") and layer.transposed:
-                    w = layer.weight.data.transpose(1, 0)[idxs].flatten(1)
-                else:
-                    w = layer.weight.data[idxs].flatten(1)
+                w = _channel_filters(layer, layer.weight, idxs, output=True)
                 local_imp = w.abs().pow(self.p).sum(1)
                 group_imp.append(local_imp)
                 group_idxs.append(root_idxs)
@@ -234,17 +246,8 @@ class GroupMagnitudeImportance(Importance):
                 function.prune_conv_in_channels,
                 function.prune_linear_in_channels,
             ]:
-                if hasattr(layer, "transposed") and layer.transposed:
-                    w = (layer.weight.data).flatten(1)
-                else:
-                    w = (layer.weight.data).transpose(0, 1).flatten(1)
+                w = _channel_filters(layer, layer.weight, idxs, output=False)
                 local_imp = w.abs().pow(self.p).sum(1)
-
-                # repeat importance for group convolutions
-                if prune_fn == function.prune_conv_in_channels and layer.groups != layer.in_channels and layer.groups != 1:
-                    local_imp = local_imp.repeat(layer.groups)
-                
-                local_imp = local_imp[idxs]
                 group_imp.append(local_imp)
                 group_idxs.append(root_idxs)
 
@@ -361,10 +364,7 @@ class FPGMImportance(GroupMagnitudeImportance):
                 function.prune_conv_out_channels,
                 function.prune_linear_out_channels,
             ]:
-                if hasattr(layer, "transposed") and layer.transposed:
-                    w = layer.weight.data.transpose(1, 0)[idxs].flatten(1)
-                else:
-                    w = layer.weight.data[idxs].flatten(1)
+                w = _channel_filters(layer, layer.weight, idxs, output=True)
                 local_imp = w.abs().pow(self.p)
                 # calculate the euclidean distance as similarity
                 similar_matrix = torch.cdist(local_imp.unsqueeze(0), local_imp.unsqueeze(0), p=2).squeeze(0)
@@ -379,17 +379,8 @@ class FPGMImportance(GroupMagnitudeImportance):
                 function.prune_conv_in_channels,
                 function.prune_linear_in_channels,
             ]:
-                if hasattr(layer, "transposed") and layer.transposed:
-                    w = (layer.weight.data).flatten(1)
-                else:
-                    w = (layer.weight.data).transpose(0, 1).flatten(1)
-
+                w = _channel_filters(layer, layer.weight, idxs, output=False)
                 local_imp = w.abs().pow(self.p)
-
-                # repeat importance for group convolutions. local_imp is 2-D here: repeat the rows (#427)
-                if prune_fn == function.prune_conv_in_channels and layer.groups != layer.in_channels and layer.groups != 1:
-                    local_imp = local_imp.repeat(layer.groups, 1)
-                local_imp = local_imp[idxs]
                 similar_matrix = torch.cdist(local_imp.unsqueeze(0), local_imp.unsqueeze(0), p=2).squeeze(0)
                 similar_sum = torch.sum(torch.abs(similar_matrix), dim=0)
                 group_imp.append(similar_sum)
@@ -464,7 +455,6 @@ class GroupTaylorImportance(GroupMagnitudeImportance):
         group_imp = []
         group_idxs = []
         for i, (dep, idxs) in enumerate(group):
-            idxs.sort()
             layer = dep.target.module
             prune_fn = dep.handler
             root_idxs = group[i].root_idxs
@@ -477,13 +467,8 @@ class GroupTaylorImportance(GroupMagnitudeImportance):
                 function.prune_conv_out_channels,
                 function.prune_linear_out_channels,
             ]:
-                if hasattr(layer, "transposed") and layer.transposed:
-                    w = layer.weight.data.transpose(1, 0)[idxs].flatten(1)
-                    dw = layer.weight.grad.data.transpose(1, 0)[
-                        idxs].flatten(1)
-                else:
-                    w = layer.weight.data[idxs].flatten(1)
-                    dw = layer.weight.grad.data[idxs].flatten(1)
+                w = _channel_filters(layer, layer.weight, idxs, output=True)
+                dw = _channel_filters(layer, layer.weight.grad, idxs, output=True)
                 if self.multivariable:
                     local_imp = (w * dw).sum(1).abs()
                 else:
@@ -503,22 +488,12 @@ class GroupTaylorImportance(GroupMagnitudeImportance):
                 function.prune_conv_in_channels,
                 function.prune_linear_in_channels,
             ]:
-                if hasattr(layer, "transposed") and layer.transposed:
-                    w = (layer.weight).flatten(1)
-                    dw = (layer.weight.grad).flatten(1)
-                else:
-                    w = (layer.weight).transpose(0, 1).flatten(1)
-                    dw = (layer.weight.grad).transpose(0, 1).flatten(1)
+                w = _channel_filters(layer, layer.weight, idxs, output=False)
+                dw = _channel_filters(layer, layer.weight.grad, idxs, output=False)
                 if self.multivariable:
                     local_imp = (w * dw).sum(1).abs()
                 else:
                     local_imp = (w * dw).abs().sum(1)
-                
-                # repeat importance for group convolutions
-                if prune_fn == function.prune_conv_in_channels and layer.groups != layer.in_channels and layer.groups != 1:
-                    local_imp = local_imp.repeat(layer.groups)
-                local_imp = local_imp[idxs]
-
                 group_imp.append(local_imp)
                 group_idxs.append(root_idxs)
 
@@ -747,7 +722,6 @@ class GroupHessianImportance(GroupMagnitudeImportance):
             self.zero_grad()
 
         for i, (dep, idxs) in enumerate(group):
-            idxs.sort()
             layer = dep.target.module
             prune_fn = dep.handler
             root_idxs = group[i].root_idxs
@@ -760,12 +734,8 @@ class GroupHessianImportance(GroupMagnitudeImportance):
                 function.prune_linear_out_channels,
             ]:
                 if layer.weight.grad is not None:
-                    if hasattr(layer, "transposed") and layer.transposed:
-                        w = layer.weight.data.transpose(1, 0)[idxs].flatten(1)
-                        h = layer.weight.grad.data.transpose(1, 0)[idxs].flatten(1)
-                    else:
-                        w = layer.weight.data[idxs].flatten(1)
-                        h = layer.weight.grad.data[idxs].flatten(1)
+                    w = _channel_filters(layer, layer.weight, idxs, output=True)
+                    h = _channel_filters(layer, layer.weight.grad, idxs, output=True)
 
                     local_imp = (w**2 * h).sum(1)
                     group_imp.append(local_imp)
@@ -784,17 +754,9 @@ class GroupHessianImportance(GroupMagnitudeImportance):
                 function.prune_linear_in_channels,
             ]:
                 if layer.weight.grad is not None:
-                    if hasattr(layer, "transposed") and layer.transposed:
-                        w = (layer.weight).flatten(1)
-                        h = (layer.weight.grad).flatten(1)
-                    else:
-                        w = (layer.weight).transpose(0, 1).flatten(1)
-                        h = (layer.weight.grad).transpose(0, 1).flatten(1)
-
+                    w = _channel_filters(layer, layer.weight, idxs, output=False)
+                    h = _channel_filters(layer, layer.weight.grad, idxs, output=False)
                     local_imp = (w**2 * h).sum(1)
-                    if prune_fn == function.prune_conv_in_channels and layer.groups != layer.in_channels and layer.groups != 1:
-                        local_imp = local_imp.repeat(layer.groups)
-                    local_imp = local_imp[idxs]
                     group_imp.append(local_imp)
                     group_idxs.append(root_idxs)
 
