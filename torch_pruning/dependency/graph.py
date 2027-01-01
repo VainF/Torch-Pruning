@@ -198,7 +198,8 @@ class DependencyGraph(object):
                 Group: The pruning group containing the dependencies and indices.
 
             Raises:
-                ValueError: If the module is not in the dependency graph.
+                ValueError: If the module is not in the dependency graph, or a
+                    pruning index is outside the channel range of a built-in layer pruner.
         """
         if module not in self.module2node:
             raise ValueError(
@@ -212,16 +213,51 @@ class DependencyGraph(object):
         # Keep the root indices for index mapping. This will be useful for torch.cat/split/chunck/...
         idxs = [ _helpers._HybridIndex(idx=i, root_idx=i) for i in idxs ] # idxs == root_idxs for the root layer
 
+        # Only validate concrete, built-in layer pruners. Structural operators
+        # and user-defined pruners may use different index spaces. Explicitly
+        # ignored parameters still participate in traversal, but are not pruned.
+        built_in_pruner_ids = {id(pruner) for pruner in function.PrunerBox.values()}
+        ignored_param_ids = {id(param) for param in self.ignored_params}
+        channel_counts = {}
+
+        def validate_indices(dep, indices):
+            if not indices or id(dep.target.module) in ignored_param_ids:
+                return
+            pruner = getattr(dep.handler, "__self__", None)
+            if id(pruner) not in built_in_pruner_ids:
+                return
+            key = (dep.target, dep.handler)
+            if key not in channel_counts:
+                channels = None
+                # Some pruners (e.g. LayerNorm) use the node's pruning axis.
+                original_dim = pruner.pruning_dim
+                pruner.pruning_dim = dep.target.pruning_dim
+                try:
+                    if dep.handler == pruner.prune_out_channels:
+                        channels = pruner.get_out_channels(dep.target.module)
+                    elif dep.handler == pruner.prune_in_channels:
+                        channels = pruner.get_in_channels(dep.target.module)
+                finally:
+                    pruner.pruning_dim = original_dim
+                channel_counts[key] = channels
+            channels = channel_counts[key]
+            if channels is not None:
+                for index in indices:
+                    if not 0 <= index.idx < channels:
+                        raise ValueError(
+                            f"Invalid pruning index {index.idx} for {dep.target.name} "
+                            f"({dep.handler.__name__}): expected an index in [0, {channels})."
+                        )
+
         # Update index mapping before creating the group
         index_mapping.update_index_mapping(self)
         
         # the root pruning operation
         group = Group()
         root_node = self.module2node[module]
-        group.add_dep(
-            dep=Dependency(pruning_fn, pruning_fn, source=root_node, target=root_node), 
-            idxs=idxs,
-        )
+        root_dep = Dependency(pruning_fn, pruning_fn, source=root_node, target=root_node)
+        validate_indices(root_dep, idxs)
+        group.add_dep(root_dep, idxs)
 
         visited_node = set()
         def _fix_dependency_graph_non_recursive(dep, idxs, *args):
@@ -240,7 +276,10 @@ class DependencyGraph(object):
 
                         if len(new_indices) == 0:
                             continue
-                        
+
+                        # Reject invalid mapped indices before scheduling more
+                        # graph traversal or constructing an invalid group.
+                        validate_indices(new_dep, new_indices)
                         if (new_dep.target in visited_node) and group.has_pruning_op(
                             new_dep, new_indices
                         ):
